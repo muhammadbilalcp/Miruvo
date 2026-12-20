@@ -1,16 +1,24 @@
 "use server";
-import { ANIME } from "@consumet/extensions";
 import { CombineEpisodeMeta } from "@/utils/EpisodeFunctions";
 import { redis } from "@/lib/rediscache";
 import { getMappings } from "./mappings";
 
-const gogo = new ANIME.Gogoanime();
-const zoro = new ANIME.Zoro();
+async function loadConsumetAnime() {
+  try {
+    const mod = await import("@consumet/extensions");
+    return mod?.ANIME || mod?.default?.ANIME || null;
+  } catch (err) {
+    console.warn("Consumet unavailable in this runtime:", err?.message || err);
+    return null;
+  }
+}
 
 export async function fetchGogoEpisodes(id) {
   try {
+    const ANIME = await loadConsumetAnime();
+    if (!ANIME?.Gogoanime) return [];
+    const gogo = new ANIME.Gogoanime();
     const data = await gogo.fetchAnimeInfo(id);
-
     return data?.episodes || [];
   } catch (error) {
     console.error("Error fetching gogoanime:", error.message);
@@ -20,8 +28,10 @@ export async function fetchGogoEpisodes(id) {
 
 export async function fetchZoroEpisodes(id) {
   try {
+    const ANIME = await loadConsumetAnime();
+    if (!ANIME?.Zoro) return [];
+    const zoro = new ANIME.Zoro();
     const data = await zoro.fetchAnimeInfo(id);
-
     return data?.episodes || [];
   } catch (error) {
     console.error("Error fetching zoro:", error.message);
@@ -29,32 +39,70 @@ export async function fetchZoroEpisodes(id) {
   }
 }
 
-async function fetchEpisodeMeta(id, available = false) {
+async function fetchEpisodeMeta(id) {
   try {
-    if (available) {
-      return null;
-    }
-    const res = await fetch(
-      `https://api.ani.zip/mappings?anilist_id=${id}`
-    );
-const data = await res.json()
-    const episodesArray = Object.values(data?.episodes);
+    if (!id) return [];
+    const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${id}`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!data?.episodes || typeof data.episodes !== "object") return [];
 
-    if (!episodesArray) {
-      return [];
-    }
-    return episodesArray;
+    return Object.entries(data.episodes)
+      .filter(([key, ep]) => /^\d+$/.test(key) || Number.isInteger(ep?.episodeNumber))
+      .map(([key, ep]) => {
+        const number = Number(ep?.episodeNumber || ep?.episode || key);
+        return {
+          ...ep,
+          number,
+          episode: number,
+        };
+      })
+      .filter((ep) => Number.isFinite(ep.number) && ep.number > 0)
+      .sort((a, b) => a.number - b.number);
   } catch (error) {
     console.error("Error fetching and processing meta:", error.message);
     return [];
   }
 }
 
-const fetchAndCacheData = async (id, meta, redis, cacheTime, refresh) => {
-  let mappings;
+function buildFallbackProviderEpisodes(id, cover) {
+  if (!Array.isArray(cover) || cover.length === 0) return [];
+  const episodes = cover.map((ep) => {
+    const num = ep.number;
+    let title = `Episode ${num}`;
+    if (typeof ep?.title === "object" && ep.title !== null) {
+      title = ep.title.en || ep.title["x-jat"] || ep.title.ja || title;
+    } else if (typeof ep?.title === "string" && ep.title.trim()) {
+      title = ep.title;
+    }
+    const img = ep?.img || ep?.image || null;
+    return {
+      id: `${id}-ep-${num}`,
+      episodeId: `${id}-ep-${num}`,
+      number: num,
+      title,
+      description: ep?.overview || ep?.summary || ep?.description || "",
+      img,
+      image: img,
+      isFiller: false,
+    };
+  });
+
+  return [
+    {
+      episodes,
+      providerId: "zoro",
+      consumet: false,
+      metadataOnly: true,
+    },
+  ];
+}
+
+const fetchAndCacheData = async (id, meta, cacheTime, refresh) => {
+  let mappings = null;
   let subEpisodes = [];
   let dubEpisodes = [];
-  let allepisodes = [];
+  const allepisodes = [];
 
   if (id) {
     mappings = await getMappings(id);
@@ -62,24 +110,13 @@ const fetchAndCacheData = async (id, meta, redis, cacheTime, refresh) => {
 
   if (mappings) {
     if (mappings.gogoanime && Object.keys(mappings.gogoanime).length >= 1) {
-      // Fetch sub episodes if available
-      if (
-        mappings?.gogoanime?.uncensored ||
-        mappings?.gogoanime?.sub ||
-        mappings?.gogoanime?.tv
-      ) {
-        subEpisodes = await fetchGogoEpisodes(
-          mappings?.gogoanime?.uncensored ||
-            mappings.gogoanime.sub ||
-            mappings?.gogoanime?.tv
-        );
+      const subId = mappings.gogoanime.uncensored || mappings.gogoanime.sub || mappings.gogoanime.tv;
+      if (subId) {
+        subEpisodes = await fetchGogoEpisodes(subId);
       }
-
-      // Fetch dub episodes if available
-      if (mappings?.gogoanime?.dub) {
-        dubEpisodes = await fetchGogoEpisodes(mappings?.gogoanime?.dub);
+      if (mappings.gogoanime.dub) {
+        dubEpisodes = await fetchGogoEpisodes(mappings.gogoanime.dub);
       }
-
       if (subEpisodes?.length > 0 || dubEpisodes?.length > 0) {
         allepisodes.push({
           episodes: { sub: subEpisodes, dub: dubEpisodes },
@@ -88,111 +125,69 @@ const fetchAndCacheData = async (id, meta, redis, cacheTime, refresh) => {
         });
       }
     }
-    if (mappings?.zoro && Object.keys(mappings.zoro).length >= 1) {
-      let subEpisodes = [];
 
-      // Fetch sub episodes if available
-      if (
-        mappings?.zoro?.uncensored ||
-        mappings?.zoro?.sub ||
-        mappings?.zoro?.tv
-      ) {
-        subEpisodes = await fetchZoroEpisodes(
-          mappings?.zoro?.uncensored
-            ? mappings?.zoro?.uncensored
-            : mappings.zoro.sub
-        );
+    if (mappings?.zoro && Object.keys(mappings.zoro).length >= 1) {
+      let zoroSubs = [];
+      const zoroId = mappings.zoro.uncensored || mappings.zoro.sub || mappings.zoro.tv;
+      if (zoroId) {
+        zoroSubs = await fetchZoroEpisodes(zoroId);
       }
-      if (subEpisodes?.length > 0) {
-        const transformedEpisodes = subEpisodes.map(episode => ({
-          ...episode,
-          id: transformEpisodeId(episode.id)
-        }));
-      
+      if (zoroSubs?.length > 0) {
         allepisodes.push({
-          episodes: transformedEpisodes,
+          episodes: zoroSubs.map((episode) => ({
+            ...episode,
+            id: transformEpisodeId(episode.id),
+          })),
           providerId: "zoro",
         });
       }
     }
-  } 
-  const cover = await fetchEpisodeMeta(id, !refresh)
-
-  // Check if redis is available
-  if (redis) {
-    if (allepisodes) {
-      await redis.setex(
-        `episode:${id}`,
-        cacheTime,
-        JSON.stringify(allepisodes)
-      );
-    }
-
-    let data = allepisodes;
-    if (refresh) {
-      if (cover && cover?.length > 0) {
-        try {
-          await redis.setex(`meta:${id}`, cacheTime, JSON.stringify(cover));
-          data = await CombineEpisodeMeta(allepisodes, cover);
-        } catch (error) {
-          console.error("Error serializing cover:", error.message);
-        }
-      } else if (meta) {
-        data = await CombineEpisodeMeta(allepisodes, JSON.parse(meta));
-      }
-    } else if (meta) {
-      data = await CombineEpisodeMeta(allepisodes, JSON.parse(meta));
-    }
-
-    return data;
-  } else {
-    console.error("Redis URL not provided. Caching not possible.");
-    return allepisodes;
   }
+
+  const shouldFetchMeta = refresh || !meta;
+  const cover = shouldFetchMeta ? await fetchEpisodeMeta(id) : JSON.parse(meta);
+
+  let finalEpisodes = allepisodes;
+  if (finalEpisodes.length === 0 && cover?.length > 0) {
+    finalEpisodes = buildFallbackProviderEpisodes(id, cover);
+  }
+
+  if (redis) {
+    if (cover?.length > 0) {
+      await redis.setex(`meta:${id}`, cacheTime, JSON.stringify(cover));
+    }
+    if (finalEpisodes.length > 0) {
+      await redis.setex(`episode:${id}`, cacheTime, JSON.stringify(finalEpisodes));
+    }
+  }
+
+  if (cover?.length > 0 && finalEpisodes.length > 0 && !finalEpisodes[0]?.metadataOnly) {
+    return CombineEpisodeMeta(finalEpisodes, cover);
+  }
+  return finalEpisodes;
 };
 
 export const getEpisodes = async (id, status, refresh = false) => {
-  let cacheTime = null;
-  if (status) {
-    cacheTime = 60 * 60 * 3;
-  } else {
-    cacheTime = 60 * 60 * 24 * 45;
-  }
-
+  const cacheTime = status ? 60 * 60 * 3 : 60 * 60 * 24 * 45;
   let meta = null;
-  let cached;
+  let cached = null;
 
   if (redis) {
     try {
-      // // Find keys matching the pattern "meta:*"
-      // const keys = await redis.keys("meta:*");
-
-      // // Delete keys matching the pattern "meta:*"
-      // if (keys.length > 0) {
-      //   await redis.del(keys);
-      //   console.log(`Deleted ${keys.length} keys matching the pattern "meta:*"`);
-      // }
       meta = await redis.get(`meta:${id}`);
-      if (JSON.parse(meta)?.length === 0) {
+      if (meta && JSON.parse(meta)?.length === 0) {
         await redis.del(`meta:${id}`);
-        console.log("deleted meta cache");
         meta = null;
       }
       cached = await redis.get(`episode:${id}`);
-      if (JSON.parse(cached)?.length === 0) {
+      if (cached && JSON.parse(cached)?.length === 0) {
         await redis.del(`episode:${id}`);
         cached = null;
       }
-      let data;
       if (refresh) {
-        data = await fetchAndCacheData(id, meta, redis, cacheTime, refresh);
+        const refreshed = await fetchAndCacheData(id, meta, cacheTime, true);
+        if (refreshed?.length > 0) return refreshed;
       }
-      if (data?.length > 0) {
-        console.log("deleted cache");
-        return data;
-      }
-
-      console.log("using redis");
     } catch (error) {
       console.error("Error checking Redis cache:", error.message);
     }
@@ -201,32 +196,23 @@ export const getEpisodes = async (id, status, refresh = false) => {
   if (cached) {
     try {
       let cachedData = JSON.parse(cached);
-      if (meta) {
+      if (meta && !cachedData?.[0]?.metadataOnly) {
         cachedData = await CombineEpisodeMeta(cachedData, JSON.parse(meta));
       }
       return cachedData;
     } catch (error) {
       console.error("Error parsing cached data:", error.message);
     }
-  } else {
-    const fetchdata = await fetchAndCacheData(
-      id,
-      meta,
-      redis,
-      cacheTime,
-      !refresh
-    );
-    return fetchdata;
   }
-};
 
+  return fetchAndCacheData(id, meta, cacheTime, true);
+};
 
 function transformEpisodeId(episodeId) {
   const regex = /^([^$]*)\$episode\$([^$]*)/;
-  const match = episodeId.match(regex);
-
+  const match = String(episodeId || "").match(regex);
   if (match && match[1] && match[2]) {
-    return `${match[1]}?ep=${match[2]}`; // Construct the desired output with the episode number
+    return `${match[1]}?ep=${match[2]}`;
   }
-  return episodeId; // Return original ID if no match is found
+  return episodeId;
 }

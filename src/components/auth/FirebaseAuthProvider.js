@@ -260,8 +260,13 @@ export function FirebaseAuthProvider({ children }) {
   const signUpWithEmail = async (email, password, displayName) => {
     const result = await createUserWithEmailAndPassword(auth, email, password);
     if (displayName) {
-      await updateProfile(result.user, { displayName });
+      try {
+        await updateProfile(result.user, { displayName });
+      } catch (err) {
+        console.warn("Could not update display name:", err?.message || err);
+      }
     }
+    setUser(auth.currentUser || result.user);
     toast.success(`Account created! Welcome to Miruvo${displayName ? `, ${displayName}` : ""}.`);
     return result.user;
   };

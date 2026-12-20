@@ -86,7 +86,7 @@ function PlayerEpisodeList({ id, data, onprovider, setwatchepdata, epnum }) {
   };
 
   useEffect(() => {
-    setdefaultProvider(onprovider);
+    setdefaultProvider(onprovider || "zoro");
     setProviderChanged(true);
   }, [])
 

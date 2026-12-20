@@ -1,60 +1,92 @@
-"use server"
+"use server";
 import { redis } from "@/lib/rediscache";
 
 export async function getRecentEpisodes() {
-    try {
-        const res = await fetch(
-            `https://anify.eltik.cc/recent?type=anime&page=1&perPage=20&fields=[id,title,status,format,currentEpisode,coverImage,episodes,totalEpisodes]`
-        );
-        const data = await res.json();
-        const mappedData = data.map((i) => {
-            const episodesData = i?.episodes?.data;
-            const getEpisodes = episodesData ? episodesData.find((x) => x.providerId === "gogoanime") || episodesData[0] : [];
-            const getEpisode = getEpisodes?.episodes?.find(
-                (x) => x.number === i.currentEpisode
-            );
-
-            return {
-                id: i.id,
-                latestEpisode: getEpisode?.id ? getEpisode.id.substring(1) : '',
-                title: i.title,
-                status: i.status,
-                format: i.format,
-                totalEpisodes: i?.totalEpisodes,
-                currentEpisode: i.currentEpisode,
-                coverImage: i.coverImage,
-            };
-        });
-        return mappedData;
-    } catch (error) {
-        console.error("Error fetching Recent Episodes:", error);
-        return [];
+  try {
+    let cached = null;
+    if (redis) {
+      cached = await redis.get("recent_anilist");
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
     }
+
+    const res = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        query: `
+          query {
+            Page(page: 1, perPage: 30) {
+              airingSchedules(notYetAired: false, sort: TIME_DESC) {
+                episode
+                media {
+                  id
+                  title {
+                    romaji
+                    english
+                    userPreferred
+                  }
+                  status
+                  format
+                  episodes
+                  isAdult
+                  coverImage {
+                    extraLarge
+                    large
+                    color
+                  }
+                }
+              }
+            }
+          }
+        `,
+      }),
+      next: { revalidate: 300 },
+    });
+
+    if (!res.ok) return [];
+    const json = await res.json();
+    const schedules = json?.data?.Page?.airingSchedules || [];
+    const seen = new Set();
+    const mappedData = [];
+
+    for (const entry of schedules) {
+      const media = entry?.media;
+      if (!media || media.isAdult || seen.has(media.id)) continue;
+      seen.add(media.id);
+      mappedData.push({
+        id: media.id,
+        latestEpisode: "",
+        title: media.title,
+        status: media.status,
+        format: media.format,
+        totalEpisodes: media.episodes,
+        currentEpisode: entry.episode,
+        coverImage: media.coverImage,
+      });
+      if (mappedData.length >= 20) break;
+    }
+
+    if (redis && mappedData.length > 0) {
+      await redis.set("recent_anilist", JSON.stringify(mappedData), "EX", 60 * 15);
+    }
+
+    return mappedData;
+  } catch (error) {
+    console.error("Error fetching Recent Episodes:", error);
+    return [];
+  }
 }
 
-export const GET = async (req) => {
-    let cached;
-    if (redis) {
-        console.log('using redis')
-        cached = await redis.get('recent');
-    }
-    if (cached) {
-        return JSON.parse(cached);
-    }
-    else {
-        const data = await fetchRecent();
-        if (data && data?.length > 0) {
-            if (redis) {
-                await redis.set(
-                    "recent",
-                    JSON.stringify(data),
-                    "EX",
-                    60 * 60
-                );
-            }
-            return data;
-        } else {
-            return { message: "Recent Episodes not found" };
-        }
-    }
+export const GET = async () => {
+  const data = await getRecentEpisodes();
+  if (data && data.length > 0) {
+    return data;
+  }
+  return { message: "Recent Episodes not found" };
 };

@@ -75,10 +75,10 @@ export async function Ephistory(session, aniId, epNum){
 async function AnimeWatch({ params, searchParams }) {
   const session = await getAuthSession();
   const id = searchParams.id;
-  const provider = searchParams.host;
-  const epNum = searchParams.ep;
+  const provider = searchParams.host || "zoro";
+  const epNum = searchParams.ep || "1";
   const epId = searchParams.epid;
-  const subdub = searchParams.type;
+  const subdub = searchParams.type || "sub";
   const data = await getInfo(id);
   const savedep = await Ephistory(session, id, epNum);
   // console.log(savedep)
