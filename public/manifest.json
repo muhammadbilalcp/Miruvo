@@ -1,0 +1,25 @@
+{
+    "id":"1",
+    "name": "Miruvo",
+    "short_name": "Miruvo",
+    "description": "Watch Anime Online on Miruvo",
+    "icons": [
+        {
+            "src": "/assets/aistudio/3D44C3BF-3FF5-498C-A2A5-1EDDB63D209C_32126f72.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any maskable"
+        },
+        {
+            "src": "/assets/aistudio/3D44C3BF-3FF5-498C-A2A5-1EDDB63D209C_32126f72.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any maskable"
+        }
+    ],
+    "theme_color": "#000000",
+    "background_color": "#0b0101",
+    "start_url": "/",
+    "display": "standalone",
+    "orientation": "portrait"
+}
