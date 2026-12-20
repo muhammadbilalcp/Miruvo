@@ -3,6 +3,7 @@ import { MongoClient } from "mongodb";
 import mongoose from "mongoose";
 
 const uri = process.env.MONGODB_URI ?? "";
+const hasValidMongoUri = /^mongodb(\+srv)?:\/\//.test(uri);
 const options = {};
 
 mongoose.set("bufferCommands", false);
@@ -10,8 +11,8 @@ mongoose.set("bufferCommands", false);
 let client;
 let clientPromise;
 
-if (!uri) {
-  console.warn("MongoDB not configured — some features may not work");
+if (!hasValidMongoUri) {
+  console.warn("MongoDB not configured with a valid URI — some features may not work");
 } else {
   try {
     if (process.env.NODE_ENV === "development") {
@@ -39,7 +40,7 @@ if (!uri) {
 }
 
 export const connectMongo = async () => {
-  if (!uri) return;
+  if (!hasValidMongoUri) return;
   try {
     await mongoose.connect(uri, { serverSelectionTimeoutMS: 2000 });
   } catch (err) {

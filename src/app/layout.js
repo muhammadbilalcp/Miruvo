@@ -21,7 +21,7 @@ const APP_DEFAULT_TITLE = "Miruvo - Watch Anime Online";
 const APP_DESCRIPTION = "Discover a world of anime on Miruvo! Sign in and stream your favorite series with a clean, uninterrupted viewing experience.";
 
 export const metadata = {
-  metadataBase: new URL('https://aniplaynow.live'),
+  metadataBase: new URL('https://miruvo.app'),
   applicationName: APP_NAME,
   title: APP_DEFAULT_TITLE,
   description: APP_DESCRIPTION,

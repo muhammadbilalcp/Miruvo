@@ -125,6 +125,12 @@ export const authOptions = {
   
 const handler = NextAuth(authOptions)
 
-export const getAuthSession = () => getServerSession(authOptions)
+export const getAuthSession = async () => {
+  try {
+    return await getServerSession(authOptions);
+  } catch (err) {
+    return null;
+  }
+};
 
 export { handler as GET, handler as POST }
